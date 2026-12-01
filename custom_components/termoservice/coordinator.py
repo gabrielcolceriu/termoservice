@@ -22,6 +22,7 @@ from .api import (
     Payment,
     TermoServiceAuthError,
     TermoServiceClient,
+    TermoServiceError,
     TermoServiceRateLimited,
     WaterReading,
 )
@@ -123,6 +124,8 @@ class TermoServiceCoordinator(DataUpdateCoordinator[AccountData]):
             _LOGGER.warning(
                 "TermoService oprit până la %s: %s", err.retry_at.isoformat(), err
             )
+            raise UpdateFailed(str(err)) from err
+        except TermoServiceError as err:
             raise UpdateFailed(str(err)) from err
 
         return AccountData(
