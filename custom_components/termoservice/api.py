@@ -101,6 +101,30 @@ class RequestGuard:
         self._blocked_until = dt_util.utcnow() + timedelta(hours=hours)
         return self._blocked_until
 
+    def as_dict(self) -> dict[str, Any]:
+        """Starea gărzii, pentru persistare."""
+        return {
+            "blocked_until": self._blocked_until.isoformat()
+            if self._blocked_until
+            else None,
+            "window_start": self._window_start.isoformat()
+            if self._window_start
+            else None,
+            "count": self._count,
+        }
+
+    def restore(self, stored: dict[str, Any]) -> None:
+        """Reia starea de dinainte de repornire.
+
+        Fără asta, un reload al integrării ar șterge atât fereastra de 429 cât
+        și bugetul consumat — adică exact bucla care a dus la blocarea contului.
+        """
+        if raw := stored.get("blocked_until"):
+            self._blocked_until = dt_util.parse_datetime(raw)
+        if raw := stored.get("window_start"):
+            self._window_start = dt_util.parse_datetime(raw)
+        self._count = int(stored.get("count") or 0)
+
     async def acquire(self) -> None:
         """Așteaptă până e permis un request, sau refuză definitiv."""
         now = dt_util.utcnow()

@@ -29,6 +29,11 @@ UPDATE_INTERVAL_HOURS = 24
 MAX_REQUESTS_PER_DAY = 60
 MIN_REQUEST_INTERVAL_SECONDS = 1.5
 
+# Importul de istoric se face în tranșe, nu într-un singur ciclu. Un burst de
+# ~35 de pagini e exact ce a dus la limitare; așa durează câteva zile, dar nu
+# ridică niciun semnal. Progresul se salvează după fiecare pagină.
+MAX_HISTORY_PAGES_PER_CYCLE = 8
+
 # La 429 ne oprim complet pe durata asta, fără retry. Serverul nu ne spune cât
 # ține fereastra, deci presupunem cel mai rău caz în loc să bâjbâim.
 RATE_LIMIT_COOLDOWN_HOURS = 24

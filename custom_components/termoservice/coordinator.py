@@ -1,8 +1,13 @@
 """Coordinator pentru TermoService.
 
-Strategia de requesturi: istoricul complet se importă o singură dată și se ține
-în `.storage`, iar ciclul zilnic citește doar prima pagină din fiecare listă și
-o îmbină peste cache. Un ciclu normal costă ~5 requesturi, nu 35.
+Strategia de requesturi: istoricul se importă o singură dată, în tranșe de
+cel mult câteva pagini pe ciclu, și se ține în `.storage`. După ce s-a adunat,
+ciclul zilnic citește doar prima pagină din fiecare listă și o îmbină peste
+cache — ~5 requesturi, nu 35.
+
+Starea gărzii de rate limiting se persistă împreună cu istoricul, pentru că
+altfel un reload al integrării ar șterge fereastra de 429 și ar relua imediat
+cererile.
 """
 
 from __future__ import annotations
@@ -30,6 +35,7 @@ from .const import (
     CONF_APARTMENT_LABEL,
     CONF_ORIGIN,
     DOMAIN,
+    MAX_HISTORY_PAGES_PER_CYCLE,
     STORAGE_KEY,
     STORAGE_VERSION,
     UPDATE_INTERVAL_HOURS,
@@ -70,6 +76,10 @@ class TermoServiceCoordinator(DataUpdateCoordinator[AccountData]):
         self._readings: dict[str, WaterReading] = {}
         self._payments: dict[str, Payment] = {}
         self._history_imported = False
+        self._water_pages_done = 0
+        self._payment_pages_done = 0
+        self._water_last_page = 0
+        self._payment_last_page = 0
 
     async def async_load_cache(self) -> None:
         """Încarcă istoricul salvat, ca să nu-l recitim de pe site la fiecare pornire."""
@@ -81,18 +91,29 @@ class TermoServiceCoordinator(DataUpdateCoordinator[AccountData]):
         for row in stored.get("payments", []):
             self._payments[self._payment_key(Payment(**row))] = Payment(**row)
         self._history_imported = bool(stored.get("history_imported"))
+        self._water_pages_done = int(stored.get("water_pages_done") or 0)
+        self._payment_pages_done = int(stored.get("payment_pages_done") or 0)
+        self._water_last_page = int(stored.get("water_last_page") or 0)
+        self._payment_last_page = int(stored.get("payment_last_page") or 0)
+        self.client.guard.restore(stored.get("guard") or {})
         _LOGGER.debug(
-            "Cache TermoService: %s luni consum, %s plăți, import complet=%s",
+            "Cache TermoService: %s luni consum, %s plăți, import complet=%s, blocat până la %s",
             len(self._readings),
             len(self._payments),
             self._history_imported,
+            self.client.guard.blocked_until,
         )
 
     async def _async_save_cache(self) -> None:
-        """Persistă istoricul îmbinat."""
+        """Persistă istoricul, progresul importului și starea gărzii."""
         await self._store.async_save(
             {
                 "history_imported": self._history_imported,
+                "water_pages_done": self._water_pages_done,
+                "payment_pages_done": self._payment_pages_done,
+                "water_last_page": self._water_last_page,
+                "payment_last_page": self._payment_last_page,
+                "guard": self.client.guard.as_dict(),
                 "readings": [
                     {"month": r.month, "cells": r.cells} for r in self._readings.values()
                 ],
@@ -111,7 +132,6 @@ class TermoServiceCoordinator(DataUpdateCoordinator[AccountData]):
         try:
             if not self._history_imported:
                 await self._async_import_full_history()
-                self._history_imported = True
             else:
                 await self._async_refresh_recent()
 
@@ -121,6 +141,9 @@ class TermoServiceCoordinator(DataUpdateCoordinator[AccountData]):
             raise ConfigEntryAuthFailed(str(err)) from err
         except TermoServiceRateLimited as err:
             # Nu reîncercăm: fiecare cerere în fereastra de 429 o prelungește.
+            # Fereastra se salvează pe disc, altfel un reload ar șterge-o și HA
+            # ar relua imediat cererile — bucla care a blocat contul.
+            await self._async_save_cache()
             _LOGGER.warning(
                 "TermoService oprit până la %s: %s", err.retry_at.isoformat(), err
             )
@@ -137,27 +160,50 @@ class TermoServiceCoordinator(DataUpdateCoordinator[AccountData]):
         )
 
     async def _async_import_full_history(self) -> None:
-        """Parcurge toate paginile, o singură dată în viața integrării."""
-        rows, last_page = await self.client.async_fetch_water_page(self.origin, 1)
-        for row in rows:
-            self._readings[row.month] = row
-        for page in range(2, last_page + 1):
-            rows, _ = await self.client.async_fetch_water_page(self.origin, page)
+        """Importă istoricul în tranșe, reluabil de unde a rămas.
+
+        Nu se citește tot într-un singur ciclu: un burst de ~35 de pagini e
+        exact ce declanșează limitarea. Progresul se salvează după fiecare
+        pagină, deci un 429 la jumătate nu aruncă munca făcută.
+        """
+        budget = MAX_HISTORY_PAGES_PER_CYCLE
+        water_done = 0 < self._water_last_page <= self._water_pages_done
+        payments_done = 0 < self._payment_last_page <= self._payment_pages_done
+
+        while budget > 0 and not water_done:
+            page = self._water_pages_done + 1
+            rows, last_page = await self.client.async_fetch_water_page(
+                self.origin, page
+            )
             for row in rows:
                 self._readings[row.month] = row
+            self._water_pages_done = page
+            self._water_last_page = last_page
+            await self._async_save_cache()
+            budget -= 1
+            water_done = page >= last_page
 
-        payments, last_page = await self.client.async_fetch_payments_page(self.origin, 1)
-        for payment in payments:
-            self._payments[self._payment_key(payment)] = payment
-        for page in range(2, last_page + 1):
-            payments, _ = await self.client.async_fetch_payments_page(self.origin, page)
+        while budget > 0 and not payments_done:
+            page = self._payment_pages_done + 1
+            payments, last_page = await self.client.async_fetch_payments_page(
+                self.origin, page
+            )
             for payment in payments:
                 self._payments[self._payment_key(payment)] = payment
+            self._payment_pages_done = page
+            self._payment_last_page = last_page
+            await self._async_save_cache()
+            budget -= 1
+            payments_done = page >= last_page
 
+        self._history_imported = water_done and payments_done
         _LOGGER.info(
-            "Import istoric TermoService: %s luni consum, %s plăți",
+            "Import istoric TermoService: %s luni consum (pag. %s), %s plăți (pag. %s), complet=%s",
             len(self._readings),
+            self._water_pages_done,
             len(self._payments),
+            self._payment_pages_done,
+            self._history_imported,
         )
 
     async def _async_refresh_recent(self) -> None:
