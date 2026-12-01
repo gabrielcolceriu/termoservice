@@ -6,11 +6,9 @@
   ],
   "config_flow": true,
   "documentation": "https://github.com/gabrielcolceriu/termoservice",
+  "integration_type": "service",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/gabrielcolceriu/termoservice/issues",
-  "requirements": [
-    "requests>=2.31.0",
-    "beautifulsoup4>=4.12.2"
-  ],
-  "version": "0.5.1"
+  "requirements": [],
+  "version": "0.6.0"
 }

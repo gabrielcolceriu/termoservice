@@ -1,57 +1,43 @@
+"""Integrarea TermoService Iași."""
+
 from __future__ import annotations
 
-import logging
-
-import voluptuous as vol
-
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.const import Platform
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
-from .const import DOMAIN, CONF_EMAIL, CONF_PASSWORD
+from .api import TermoServiceClient
+from .const import CONF_EMAIL, CONF_PASSWORD, DOMAIN
 from .coordinator import TermoServiceCoordinator
-from .termoservice_client import TermoServiceClient
 
-_LOGGER = logging.getLogger(__name__)
-
-PLATFORMS: list[str] = ["sensor"]
-
-SERVICE_TRIMITE_INDEX = "trimite_index"
-SERVICE_SCHEMA = vol.Schema({
-    vol.Required("index_baie"): vol.Coerce(float),
-    vol.Required("index_bucatarie"): vol.Coerce(float),
-})
+PLATFORMS: list[Platform] = [Platform.SENSOR]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    email = entry.data[CONF_EMAIL]
-    password = entry.data[CONF_PASSWORD]
-
-    client = TermoServiceClient(email, password)
-    coordinator = TermoServiceCoordinator(hass, client)
+    """Pornește integrarea pentru un apartament."""
+    # Sesiune proprie: avem nevoie de cookie jar separat pentru sesiunea Laravel.
+    session = async_create_clientsession(hass)
+    client = TermoServiceClient(
+        session, entry.data[CONF_EMAIL], entry.data[CONF_PASSWORD]
+    )
+    coordinator = TermoServiceCoordinator(hass, entry, client)
+    await coordinator.async_load_cache()
     await coordinator.async_config_entry_first_refresh()
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-
-    async def handle_trimite_index(call: ServiceCall) -> None:
-        index_baie = call.data["index_baie"]
-        index_bucatarie = call.data["index_bucatarie"]
-        _LOGGER.info("Trimitere index apă: Baie=%s, Bucatarie=%s", index_baie, index_bucatarie)
-        await hass.async_add_executor_job(
-            client.submit_water_index, index_baie, index_bucatarie
-        )
-        await coordinator.async_request_refresh()
-
-    hass.services.async_register(
-        DOMAIN, SERVICE_TRIMITE_INDEX, handle_trimite_index, schema=SERVICE_SCHEMA
-    )
-
+    entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
     return True
 
 
+async def _async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Reîncarcă la schimbarea numelor de contoare."""
+    await hass.config_entries.async_reload(entry.entry_id)
+
+
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    hass.services.async_remove(DOMAIN, SERVICE_TRIMITE_INDEX)
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    if unload_ok:
+    """Oprește integrarea."""
+    if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         hass.data[DOMAIN].pop(entry.entry_id, None)
     return unload_ok

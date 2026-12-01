@@ -6,60 +6,78 @@
 
 <p align="center">
   <a href="https://github.com/hacs/integration"><img src="https://img.shields.io/badge/HACS-Custom-orange.svg?style=for-the-badge" alt="HACS: Custom"></a>
-  <img src="https://img.shields.io/badge/version-0.5.0-blue?style=for-the-badge" alt="Version">
-  <img src="https://img.shields.io/badge/HA-2023.1%2B-brightgreen?style=for-the-badge&logo=home-assistant" alt="Home Assistant">
+  <img src="https://img.shields.io/badge/version-0.6.0-blue?style=for-the-badge" alt="Version">
+  <img src="https://img.shields.io/badge/HA-2024.12%2B-brightgreen?style=for-the-badge&logo=home-assistant" alt="Home Assistant">
   <img src="https://img.shields.io/badge/license-MIT-lightgrey?style=for-the-badge" alt="License">
 </p>
 
 <p align="center">
-  Integrare care se conectează la portalul <strong>tsiasi.ro</strong> și aduce sumele de plată și consumul de apă direct în Home Assistant.
+  Integrare care se conectează la portalul <strong>tsiasi.ro</strong> și aduce consumul de apă și istoricul plăților direct în Home Assistant.
 </p>
 
 ---
 
 ## Ce face această integrare?
 
-Se conectează la portalul **[tsiasi.ro](https://tsiasi.ro)** al furnizorului de servicii Termo Service Iași S.A. și creează automat senzori pentru:
+Se conectează la portalul **[tsiasi.ro](https://tsiasi.ro)** al furnizorului Termo Service Iași S.A. și creează senzori pentru:
 
-- 💰 **Sume de plată** — fond rulment, fond reparații, penalități, total de plată
-- 💳 **Istoricul plăților** — ultimele plăți efectuate, total plătit în anul curent
-- 💧 **Consum apă rece** — index și consum per contor (baie / bucătărie)
-- 📅 **Perioadă trimitere index** — detectează automat fereastra de citire și permite trimiterea indexului din HA
+- 💧 **Consum apă rece** — index și consum lunar, per contor
+- 💳 **Istoricul plăților** — ultima plată, total plătit în anul curent, istoric complet
+- ✅ **Confirmarea indexului** — site-ul confirmă explicit luna în care indexul a fost înregistrat
+- 🛡️ **Diagnostic** — câte requesturi a consumat ultimul ciclu
+
+> **v0.6.0 — rescriere completă.** Portalul a trecut de pe Livewire pe Inertia.js, deci vechiul scraper nu mai funcționa. Integrarea e acum complet async (fără `requests`/`beautifulsoup4`) și are protecție anti-blocare.
+
+---
+
+## Protecție anti-blocare
+
+Furnizorul limitează traficul (HTTP 429) și poate restricționa contul. Integrarea tratează asta ca o cerință de proiectare, nu ca pe un accident:
+
+| Mecanism | Valoare |
+|----------|--------:|
+| Interval între cicluri | **24 h**, fix |
+| Pauză minimă între requesturi | 1,5 s |
+| Buget propriu de requesturi | 60 / 24 h |
+| La HTTP 429 | **oprire totală 24 h, fără retry** |
+
+Reîncercarea în fereastra de 429 doar o prelungește, deci integrarea nu reîncearcă deloc.
+
+**Istoricul se importă o singură dată** și se păstrează în `.storage`. Ciclul zilnic citește doar prima pagină din fiecare listă și o îmbină peste cache: ~5 requesturi pe zi, nu ~35. Nimic nu se pierde la restart.
+
+Lista de rute atinse e închisă în `const.py`. Integrarea nu descoperă și nu ghicește endpointuri — enumerarea de căi e exact ce declanșează WAF-ul.
 
 ---
 
 ## Senzori disponibili
 
-### 💰 Sume de plată
-
-| Senzor | Descriere | Unitate |
-|--------|-----------|:-------:|
-| Total de plată | Sold curent de plată | RON |
-| Cost întreținere (ultima lună) | Costul din ultima factură | RON |
-| Întreținere/Restanță | Debit curent | RON |
-| Penalitate | Penalități acumulate | RON |
-| Fond rulment | Contribuție fond rulment | RON |
-| Fond reparații | Contribuție fond reparații | RON |
-
-### 💳 Plăți
-
-| Senzor | Descriere | Atribute |
-|--------|-----------|---------|
-| Ultima plată – sumă | Suma ultimei plăți (RON) | `destinatie`, `tip_plata` |
-| Ultima plată – dată | Data ultimei plăți | — |
-| Total plătit YYYY | Total plăți efectuate în anul curent | — |
-| Istoric plăți | Număr intrări în istoric | `plati` (JSON: data, suma, destinatie, tip) |
-
 ### 💧 Apă rece
 
 | Senzor | Descriere |
 |--------|-----------|
-| Apa rece – Baie – Index | Indexul contorului de la baie |
-| Apa rece – Baie – Consum | Consumul baie (ultima lună înregistrată) |
-| Apa rece – Bucătărie – Index | Indexul contorului de la bucătărie |
-| Apa rece – Bucătărie – Consum | Consumul bucătărie (ultima lună înregistrată) |
-| Apa rece – consum total | Total consum apă (suma contoare) |
-| Trimitere index — perioadă | Intervalul activ de citire sau `Închisă` |
+| `<Contor> index` | Indexul contorului la ultima citire publicată |
+| `<Contor> consum lunar` | Consumul contorului în ultima lună publicată |
+| Consum apă rece lunar | Suma consumurilor tuturor contoarelor |
+| Ultima lună citită | Luna ultimei citiri, în forma `MM.YYYY` |
+| Index luna curentă | `Trimis` / `Netrimis`, confirmat de site |
+| Istoric consum | Număr de luni cunoscute; atribut `luni` cu tot istoricul |
+
+Numele contoarelor se configurează din opțiunile integrării. Site-ul livrează coloanele **fără etichete**, deci ordinea e singura legătură cu contoarele fizice.
+
+### 💳 Plăți
+
+| Senzor | Descriere | Atribute |
+|--------|-----------|----------|
+| Ultima plată | Suma ultimei plăți (RON) | `destinatie`, `tip`, `plătitor`, `serie`, `numar` |
+| Data ultimei plăți | Data ultimei plăți | — |
+| Total plătit anul curent | Suma plăților din anul în curs | — |
+| Istoric plăți | Număr de plăți cunoscute | `plati` (data, suma, destinatie, tip) |
+
+### 🛡️ Diagnostic
+
+| Senzor | Descriere | Atribute |
+|--------|-----------|----------|
+| Requesturi ultimul ciclu | Requesturi consumate în ciclul curent | `requesturi_24h`, `blocat_pana` |
 
 ---
 
@@ -79,48 +97,42 @@ Copiază folderul `custom_components/termoservice/` în `config/custom_component
 
 ## Configurare
 
-### Adăugare integrare
-
 **Settings → Devices & Services → + Add Integration → TermoService Iasi**
 
-Introdu email-ul și parola de la [tsiasi.ro](https://tsiasi.ro).
+Introdu email-ul și parola de la [tsiasi.ro](https://tsiasi.ro). Apartamentul se descoperă automat din cont.
 
-### Interval de actualizare
+### Numele contoarelor
 
 **Settings → Devices & Services → TermoService → ⚙️**
 
-Setează cât de des să fie preluate datele (30–1440 minute, implicit **120 minute**). Datele se schimbă lunar, deci o valoare mare e mai prietenoasă cu serverul furnizorului.
+Scrie numele separate prin virgulă, în ordinea coloanelor din tabelul de consum (implicit `Baie, Bucătărie`).
 
-### Schimbare credențiale
+### Intervalul de actualizare nu e configurabil
 
-**Settings → Devices & Services → TermoService → ⋮ → Reconfigurare**
+Intenționat. Datele de pe portal sunt lunare, iar opțiunea de a scurta intervalul a fost exact cauza blocării contului în august 2026.
 
 ---
 
-## Serviciu: trimitere index apă
+## Nu e implementat încă
 
-Disponibil în perioada de citire (de obicei 20–25 ale lunii). Valoarea senzorului **Trimitere index — perioadă** va fi diferită de `Închisă` când fereastra e activă.
+- **Sumele de plată** (total de plată, cost întreținere, articole de debit) — existau în v0.5.x, dar forma datelor în varianta Inertia nu e cunoscută.
+- **Trimiterea indexului din HA** (`termoservice.trimite_index`) — endpointul s-a schimbat odată cu portalul.
 
-```yaml
-service: termoservice.trimite_index
-data:
-  index_baie: 612
-  index_bucatarie: 663
-```
+Ambele cer câte o observație făcută în perioada de trimitere (în jurul datei de 20 a lunii). Vezi issue-urile deschise.
 
 ---
 
 ## Cerințe
 
-- Home Assistant 2023.1+
+- Home Assistant 2024.12+
 - Cont activ pe [tsiasi.ro](https://tsiasi.ro)
-- Dependențe Python (instalate automat): `requests`, `beautifulsoup4`
+- Nicio dependență Python suplimentară
 
 ---
 
 ## Disclaimer
 
-Această integrare **nu este asociată oficial** cu Termo Service Iași S.A. Datele sunt preluate exclusiv din contul personal al utilizatorului de pe tsiasi.ro, prin metode publice (fără API oficial). Utilizează integrarea responsabil, respectând termenii și condițiile furnizorului.
+Această integrare **nu este asociată oficial** cu Termo Service Iași S.A. Datele sunt preluate exclusiv din contul personal al utilizatorului, cu credențialele lui, la un ciclu pe zi. Utilizează integrarea responsabil, respectând termenii și condițiile furnizorului.
 
 ---
 

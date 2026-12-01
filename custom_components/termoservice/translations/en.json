@@ -2,34 +2,39 @@
   "config": {
     "step": {
       "user": {
-        "title": "TermoService Setup",
+        "title": "TermoService setup",
+        "description": "Credentials for your tsiasi.ro account. The apartment is discovered automatically.",
         "data": {
           "email": "Email address",
           "password": "Password"
         }
       },
-      "reconfigure": {
-        "title": "TermoService Reconfigure",
-        "description": "Update your tsiasi.ro account credentials.",
+      "reauth_confirm": {
+        "title": "TermoService re-authentication",
+        "description": "tsiasi.ro rejected the session. Confirm your credentials.",
         "data": {
           "email": "Email address",
-          "password": "New password"
+          "password": "Password"
         }
       }
     },
     "error": {
-      "cannot_connect": "Could not connect to tsiasi.ro. Please check your email and password."
+      "invalid_auth": "Wrong email or password.",
+      "cannot_connect": "Could not connect to tsiasi.ro.",
+      "rate_limited": "tsiasi.ro temporarily rate-limited access (429). Try again later, without repeated retries."
+    },
+    "abort": {
+      "already_configured": "This apartment is already configured.",
+      "reauth_successful": "Re-authentication successful."
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "TermoService Options",
+        "title": "Meter names",
+        "description": "The site serves table columns without labels, so order matters. Enter the names separated by commas, in the order of the columns in the consumption table.",
         "data": {
-          "scan_interval": "Update interval (minutes)"
-        },
-        "data_description": {
-          "scan_interval": "How often to fetch data (min 30, max 1440 minutes). Recommended: 120 minutes."
+          "meter_names": "Meter names"
         }
       }
     }

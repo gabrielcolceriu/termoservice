@@ -3,33 +3,38 @@
     "step": {
       "user": {
         "title": "Configurare TermoService",
+        "description": "Credențialele contului de pe tsiasi.ro. Apartamentul se descoperă automat.",
         "data": {
           "email": "Adresă email",
           "password": "Parolă"
         }
       },
-      "reconfigure": {
-        "title": "Reconfigurare TermoService",
-        "description": "Actualizează credențialele contului tsiasi.ro.",
+      "reauth_confirm": {
+        "title": "Reautentificare TermoService",
+        "description": "Sesiunea a fost respinsă de tsiasi.ro. Confirmă credențialele.",
         "data": {
           "email": "Adresă email",
-          "password": "Parolă nouă"
+          "password": "Parolă"
         }
       }
     },
     "error": {
-      "cannot_connect": "Nu s-a putut conecta la tsiasi.ro. Verificați email-ul și parola."
+      "invalid_auth": "Email sau parolă greșite.",
+      "cannot_connect": "Nu s-a putut conecta la tsiasi.ro.",
+      "rate_limited": "tsiasi.ro a limitat temporar accesul (429). Încearcă mai târziu, fără reîncercări repetate."
+    },
+    "abort": {
+      "already_configured": "Apartamentul este deja configurat.",
+      "reauth_successful": "Reautentificare reușită."
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "Opțiuni TermoService",
+        "title": "Numele contoarelor",
+        "description": "Site-ul livrează coloanele fără etichete, deci ordinea contează. Scrie numele separate prin virgulă, în ordinea coloanelor din tabelul de consum.",
         "data": {
-          "scan_interval": "Interval de actualizare (minute)"
-        },
-        "data_description": {
-          "scan_interval": "Cât de des să fie verificate datele (minim 30, maxim 1440 minute). Recomandat: 120 minute."
+          "meter_names": "Nume contoare"
         }
       }
     }
