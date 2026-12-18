@@ -49,6 +49,12 @@ async def async_setup_entry(
         TermoLastPaymentAmountSensor(coordinator),
         TermoLastPaymentDateSensor(coordinator),
         TermoPaidThisYearSensor(coordinator),
+        TermoDueSensor(coordinator),
+        TermoMaintenanceDueSensor(coordinator),
+        TermoPenaltyDueSensor(coordinator),
+        TermoRepairFundSensor(coordinator),
+        TermoRollingFundSensor(coordinator),
+        TermoDebtHistorySensor(coordinator),
         TermoPaymentHistorySensor(coordinator),
         TermoReadingHistorySensor(coordinator),
         TermoRequestsUsedSensor(coordinator),
@@ -123,7 +129,7 @@ class TermoMeterConsumSensor(_MeterSensor):
     """Consumul contorului în ultima lună publicată."""
 
     _attr_icon = "mdi:water"
-    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_state_class = SensorStateClass.TOTAL
     _suffix = "consum lunar"
 
     def __init__(
@@ -146,7 +152,7 @@ class TermoWaterTotalSensor(TermoServiceEntity):
     _attr_icon = "mdi:water-pump"
     _attr_device_class = SensorDeviceClass.WATER
     _attr_native_unit_of_measurement = UnitOfVolume.CUBIC_METERS
-    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_state_class = SensorStateClass.TOTAL
 
     def __init__(self, coordinator: TermoServiceCoordinator) -> None:
         """Creează senzorul de total."""
@@ -350,6 +356,133 @@ class TermoReadingHistorySensor(TermoServiceEntity):
             "luni": [
                 {"luna": r.month, "total": r.total_consum, "contoare": r.cells}
                 for r in self.account.readings
+            ]
+        }
+
+
+class _TotalsSensor(TermoServiceEntity):
+    """Bază pentru componentele soldului curent."""
+
+    _attr_device_class = SensorDeviceClass.MONETARY
+    _attr_native_unit_of_measurement = CURRENCY_RON
+
+    _field: str = ""
+
+    @property
+    def native_value(self) -> float:
+        """Componenta, în lei."""
+        return round(getattr(self.account.totals, self._field), 2)
+
+
+class TermoDueSensor(_TotalsSensor):
+    """Cât e de plată acum, în total."""
+
+    _attr_name = "De plată"
+    _attr_icon = "mdi:cash-clock"
+    _field = "due"
+
+    def __init__(self, coordinator: TermoServiceCoordinator) -> None:
+        """Creează senzorul de sold."""
+        super().__init__(coordinator, "de_plata")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        """Defalcarea soldului."""
+        totals = self.account.totals
+        return {
+            "intretinere": totals.maintenance,
+            "penalitati": totals.penalty,
+            "fond_reparatii": totals.repair_fund,
+            "fond_rulment": totals.rolling_fund,
+            "penalitati_calculate_la": totals.penalty_calculated_at,
+        }
+
+
+class TermoMaintenanceDueSensor(_TotalsSensor):
+    """Partea de întreținere din soldul curent."""
+
+    _attr_name = "Întreținere de plată"
+    _attr_icon = "mdi:home-city"
+    _field = "maintenance"
+
+    def __init__(self, coordinator: TermoServiceCoordinator) -> None:
+        """Creează senzorul de întreținere."""
+        super().__init__(coordinator, "intretinere_de_plata")
+
+
+class TermoPenaltyDueSensor(_TotalsSensor):
+    """Penalitățile acumulate."""
+
+    _attr_name = "Penalități"
+    _attr_icon = "mdi:alert-circle-outline"
+    _field = "penalty"
+
+    def __init__(self, coordinator: TermoServiceCoordinator) -> None:
+        """Creează senzorul de penalități."""
+        super().__init__(coordinator, "penalitati")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        """Data la care au fost calculate."""
+        return {"calculate_la": self.account.totals.penalty_calculated_at}
+
+
+class TermoRepairFundSensor(_TotalsSensor):
+    """Fondul de reparații."""
+
+    _attr_name = "Fond reparații"
+    _attr_icon = "mdi:hammer-wrench"
+    _field = "repair_fund"
+
+    def __init__(self, coordinator: TermoServiceCoordinator) -> None:
+        """Creează senzorul de fond reparații."""
+        super().__init__(coordinator, "fond_reparatii")
+
+
+class TermoRollingFundSensor(_TotalsSensor):
+    """Fondul de rulment."""
+
+    _attr_name = "Fond rulment"
+    _attr_icon = "mdi:cash-sync"
+    _field = "rolling_fund"
+
+    def __init__(self, coordinator: TermoServiceCoordinator) -> None:
+        """Creează senzorul de fond rulment."""
+        super().__init__(coordinator, "fond_rulment")
+
+
+class TermoDebtHistorySensor(TermoServiceEntity):
+    """Istoricul de întreținere facturată, ca atribut."""
+
+    _attr_name = "Istoric întreținere"
+    _attr_icon = "mdi:file-document-multiple-outline"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator: TermoServiceCoordinator) -> None:
+        """Creează senzorul de istoric."""
+        super().__init__(coordinator, "istoric_intretinere")
+
+    @property
+    def native_value(self) -> int:
+        """Câte luni de întreținere sunt în cache."""
+        return len(self.account.debts)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        """Lunile facturate, cu defalcare."""
+        return {
+            "luni": [
+                {
+                    "luna": d.month,
+                    "emisa_la": d.listed_at,
+                    "incasat_pana_la": d.collected_until,
+                    "total": d.month_total,
+                    "restanta": d.arrears,
+                    "penalitate": d.penalty,
+                    "ajutor_incalzire": d.heating_aid,
+                    "lista_individuala": d.slip_url,
+                }
+                for d in self.account.debts
             ]
         }
 

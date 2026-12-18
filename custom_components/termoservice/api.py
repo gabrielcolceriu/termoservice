@@ -30,12 +30,14 @@ from .const import (
     COMPONENT_CONSUMPTION,
     COMPONENT_NOTIFICATIONS,
     COMPONENT_PAYMENTS,
+    COMPONENT_SUMMARY,
     MAX_REQUESTS_PER_DAY,
     MIN_REQUEST_INTERVAL_SECONDS,
     NOTIFICATION_CONSUMPTION_SAVED,
     PATH_CONSUMPTION,
     PATH_LOGIN,
     PATH_NOTIFICATIONS,
+    PATH_DEBTS,
     PATH_PAYMENTS,
     RATE_LIMIT_COOLDOWN_HOURS,
 )
@@ -191,12 +193,40 @@ class Payment:
 
 
 @dataclass
+class Debt:
+    """O lună de întreținere facturată."""
+
+    month: str
+    listed_at: str | None = None
+    collected_until: str | None = None
+    month_total: float = 0.0
+    arrears: float = 0.0
+    penalty: float = 0.0
+    heating_aid: float | None = None
+    slip_url: str | None = None
+
+
+@dataclass
+class AccountTotals:
+    """Soldul curent, pe componente."""
+
+    due: float = 0.0
+    maintenance: float = 0.0
+    penalty: float = 0.0
+    repair_fund: float = 0.0
+    rolling_fund: float = 0.0
+    penalty_calculated_at: str | None = None
+
+
+@dataclass
 class AccountData:
     """Tot ce citim într-un ciclu."""
 
     apartment_label: str = ""
     readings: list[WaterReading] = field(default_factory=list)
     payments: list[Payment] = field(default_factory=list)
+    debts: list[Debt] = field(default_factory=list)
+    totals: AccountTotals = field(default_factory=AccountTotals)
     index_submitted_months: set[str] = field(default_factory=set)
     requests_used: int = 0
 
@@ -337,14 +367,23 @@ class TermoServiceClient:
         self._logged_in = True
 
     async def _async_partial(
-        self, path: str, props: str, component: str, page: int | None = None
+        self,
+        path: str,
+        props: str,
+        component: str,
+        page: int | None = None,
+        origin: str | None = None,
     ) -> dict[str, Any]:
         """Cere unul sau mai multe props prin partial reload Inertia."""
         if not self._logged_in:
             await self.async_login()
-        params = {"page": page} if page and page > 1 else None
+        params: dict[str, Any] = {}
+        if page and page > 1:
+            params["page"] = page
+        if origin:
+            params["apartament"] = origin
         _, body = await self._request(
-            path, params=params, partial=(props, component), expect_json=True
+            path, params=params or None, partial=(props, component), expect_json=True
         )
         return json.loads(body).get("props", {})
 
@@ -380,7 +419,9 @@ class TermoServiceClient:
         history = json.loads(body).get("props", {}).get("history") or {}
         rows = [
             WaterReading(month=str(row.get("month") or ""), cells=row.get("cells") or [])
-            for row in history.get("data") or []
+            # Cheia e `rows`, nu `data`. Pe /contul-meu/sume-de-plata aceeași
+            # structură folosește `data`; nu există un contract comun între pagini.
+            for row in history.get("rows") or []
         ]
         last_page = int((history.get("meta") or {}).get("last_page") or 1)
         return rows, last_page
@@ -415,6 +456,57 @@ class TermoServiceClient:
         ]
         last_page = int((payments_prop.get("meta") or {}).get("last_page") or 1)
         return rows, last_page
+
+    async def async_fetch_debts_page(
+        self, origin: str, page: int = 1
+    ) -> tuple[list[Debt], int]:
+        """O pagină de istoric întreținere. Întoarce (facturi, număr_total_pagini).
+
+        Atenție: pagina asta paginează cu `apt`, nu cu `page` ca celelalte, iar
+        rândurile stau sub `data`, nu sub `rows`. Ambele verificate pe site.
+        """
+        if not self._logged_in:
+            await self.async_login()
+        params: dict[str, Any] = {"apartament": origin}
+        if page > 1:
+            params["apt"] = page
+        _, body = await self._request(
+            PATH_DEBTS,
+            params=params,
+            partial=("apartmentDebts", COMPONENT_SUMMARY),
+            expect_json=True,
+        )
+        prop = json.loads(body).get("props", {}).get("apartmentDebts") or {}
+        rows = [
+            Debt(
+                month=str(row.get("month") or ""),
+                listed_at=row.get("listed_at"),
+                collected_until=row.get("collected_until"),
+                month_total=_as_float(row.get("month_total")) or 0.0,
+                arrears=_as_float(row.get("arrears")) or 0.0,
+                penalty=_as_float(row.get("penalty")) or 0.0,
+                heating_aid=_as_float(row.get("heating_aid")),
+                slip_url=row.get("slip_url"),
+            )
+            for row in prop.get("data") or []
+        ]
+        last_page = int((prop.get("meta") or {}).get("last_page") or 1)
+        return rows, last_page
+
+    async def async_fetch_totals(self, origin: str) -> AccountTotals:
+        """Soldul curent, pe componente."""
+        props = await self._async_partial(
+            PATH_DEBTS, "apartmentPanel", COMPONENT_SUMMARY, origin=origin
+        )
+        totals = ((props.get("apartmentPanel") or {}).get("totals")) or {}
+        return AccountTotals(
+            due=_as_float(totals.get("due")) or 0.0,
+            maintenance=_as_float(totals.get("maintenance")) or 0.0,
+            penalty=_as_float(totals.get("penalty")) or 0.0,
+            repair_fund=_as_float(totals.get("repair_fund")) or 0.0,
+            rolling_fund=_as_float(totals.get("rolling_fund")) or 0.0,
+            penalty_calculated_at=totals.get("penalty_calculated_at"),
+        )
 
     async def async_fetch_submitted_months(self) -> set[str]:
         """Lunile pentru care site-ul confirmă indexul, din notificări.

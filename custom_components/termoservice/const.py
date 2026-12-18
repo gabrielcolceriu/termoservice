@@ -39,16 +39,24 @@ MAX_HISTORY_PAGES_PER_CYCLE = 8
 RATE_LIMIT_COOLDOWN_HOURS = 24
 
 STORAGE_VERSION = 1
+
+# Versiunea parserului care a produs cache-ul. Se incrementează când o citire
+# greșită a putut ajunge pe disc: la încărcare, un cache mai vechi e aruncat și
+# istoricul se recitește. Fără asta, o pagină citită greșit rămâne marcată ca
+# „făcută" și importul nu se mai reia niciodată.
+CACHE_PARSER_VERSION = 2
 STORAGE_KEY = f"{DOMAIN}_history"
 
 # Rutele folosite. Lista e închisă intenționat: nu se ghicesc căi noi.
 PATH_LOGIN = "/login"
 PATH_CONSUMPTION = "/contul-meu/consum-apa"
 PATH_PAYMENTS = "/contul-meu/istoric-plati"
+PATH_DEBTS = "/contul-meu/sume-de-plata"
 PATH_NOTIFICATIONS = "/contul-meu/notificari"
 
 COMPONENT_CONSUMPTION = "Consumption"
 COMPONENT_PAYMENTS = "Payments/History"
+COMPONENT_SUMMARY = "Summary"
 COMPONENT_NOTIFICATIONS = "Notifications/Index"
 
 # Tipul de notificare prin care site-ul confirmă că indexul a fost înregistrat.

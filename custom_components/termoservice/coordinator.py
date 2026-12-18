@@ -24,6 +24,8 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .api import (
     AccountData,
+    AccountTotals,
+    Debt,
     Payment,
     TermoServiceAuthError,
     TermoServiceClient,
@@ -32,6 +34,7 @@ from .api import (
     WaterReading,
 )
 from .const import (
+    CACHE_PARSER_VERSION,
     CONF_APARTMENT_LABEL,
     CONF_ORIGIN,
     DOMAIN,
@@ -75,15 +78,31 @@ class TermoServiceCoordinator(DataUpdateCoordinator[AccountData]):
         )
         self._readings: dict[str, WaterReading] = {}
         self._payments: dict[str, Payment] = {}
+        self._debts: dict[str, Debt] = {}
+        self._totals = AccountTotals()
         self._history_imported = False
         self._water_pages_done = 0
         self._payment_pages_done = 0
+        self._debt_pages_done = 0
         self._water_last_page = 0
         self._payment_last_page = 0
+        self._debt_last_page = 0
 
     async def async_load_cache(self) -> None:
         """Încarcă istoricul salvat, ca să nu-l recitim de pe site la fiecare pornire."""
         if (stored := await self._store.async_load()) is None:
+            return
+        if int(stored.get("parser") or 1) < CACHE_PARSER_VERSION:
+            # Cache scris de un parser care citea greșit cheia rândurilor: pagini
+            # marcate ca făcute, zero rânduri extrase. Păstrăm doar garda (altfel
+            # am pierde fereastra de 429) și reluăm importul de la zero.
+            self.client.guard.restore(stored.get("guard") or {})
+            _LOGGER.info(
+                "Cache TermoService scris de un parser vechi (%s < %s): istoricul "
+                "se recitește de la început",
+                stored.get("parser") or 1,
+                CACHE_PARSER_VERSION,
+            )
             return
         for row in stored.get("readings", []):
             reading = WaterReading(month=row["month"], cells=row.get("cells", []))
@@ -95,6 +114,12 @@ class TermoServiceCoordinator(DataUpdateCoordinator[AccountData]):
         self._payment_pages_done = int(stored.get("payment_pages_done") or 0)
         self._water_last_page = int(stored.get("water_last_page") or 0)
         self._payment_last_page = int(stored.get("payment_last_page") or 0)
+        for row in stored.get("debts", []):
+            debt = Debt(**row)
+            self._debts[debt.month] = debt
+        self._totals = AccountTotals(**(stored.get("totals") or {}))
+        self._debt_pages_done = int(stored.get("debt_pages_done") or 0)
+        self._debt_last_page = int(stored.get("debt_last_page") or 0)
         self.client.guard.restore(stored.get("guard") or {})
         _LOGGER.debug(
             "Cache TermoService: %s luni consum, %s plăți, import complet=%s, blocat până la %s",
@@ -108,16 +133,21 @@ class TermoServiceCoordinator(DataUpdateCoordinator[AccountData]):
         """Persistă istoricul, progresul importului și starea gărzii."""
         await self._store.async_save(
             {
+                "parser": CACHE_PARSER_VERSION,
                 "history_imported": self._history_imported,
                 "water_pages_done": self._water_pages_done,
                 "payment_pages_done": self._payment_pages_done,
                 "water_last_page": self._water_last_page,
                 "payment_last_page": self._payment_last_page,
+                "debt_pages_done": self._debt_pages_done,
+                "debt_last_page": self._debt_last_page,
                 "guard": self.client.guard.as_dict(),
                 "readings": [
                     {"month": r.month, "cells": r.cells} for r in self._readings.values()
                 ],
                 "payments": [vars(p) for p in self._payments.values()],
+                "debts": [vars(d) for d in self._debts.values()],
+                "totals": vars(self._totals),
             }
         )
 
@@ -135,6 +165,10 @@ class TermoServiceCoordinator(DataUpdateCoordinator[AccountData]):
             else:
                 await self._async_refresh_recent()
 
+            # Soldul curent se citește în fiecare ciclu, inclusiv în timpul
+            # importului: e un singur request și e singura valoare care spune
+            # dacă ai de plată acum.
+            self._totals = await self.client.async_fetch_totals(self.origin)
             submitted = await self.client.async_fetch_submitted_months()
             await self._async_save_cache()
         except TermoServiceAuthError as err:
@@ -155,6 +189,8 @@ class TermoServiceCoordinator(DataUpdateCoordinator[AccountData]):
             apartment_label=self.apartment_label,
             readings=sorted(self._readings.values(), key=lambda r: _month_key(r.month), reverse=True),
             payments=sorted(self._payments.values(), key=lambda p: p.date, reverse=True),
+            debts=sorted(self._debts.values(), key=lambda d: d.month, reverse=True),
+            totals=self._totals,
             index_submitted_months=submitted,
             requests_used=self.client.guard.requests_today - before,
         )
@@ -169,6 +205,7 @@ class TermoServiceCoordinator(DataUpdateCoordinator[AccountData]):
         budget = MAX_HISTORY_PAGES_PER_CYCLE
         water_done = 0 < self._water_last_page <= self._water_pages_done
         payments_done = 0 < self._payment_last_page <= self._payment_pages_done
+        debts_done = 0 < self._debt_last_page <= self._debt_pages_done
 
         while budget > 0 and not water_done:
             page = self._water_pages_done + 1
@@ -196,13 +233,29 @@ class TermoServiceCoordinator(DataUpdateCoordinator[AccountData]):
             budget -= 1
             payments_done = page >= last_page
 
-        self._history_imported = water_done and payments_done
+        while budget > 0 and not debts_done:
+            page = self._debt_pages_done + 1
+            debts, last_page = await self.client.async_fetch_debts_page(
+                self.origin, page
+            )
+            for debt in debts:
+                self._debts[debt.month] = debt
+            self._debt_pages_done = page
+            self._debt_last_page = last_page
+            await self._async_save_cache()
+            budget -= 1
+            debts_done = page >= last_page
+
+        self._history_imported = water_done and payments_done and debts_done
         _LOGGER.info(
-            "Import istoric TermoService: %s luni consum (pag. %s), %s plăți (pag. %s), complet=%s",
+            "Import istoric TermoService: %s luni consum (pag. %s), %s plăți (pag. %s), "
+            "%s luni întreținere (pag. %s), complet=%s",
             len(self._readings),
             self._water_pages_done,
             len(self._payments),
             self._payment_pages_done,
+            len(self._debts),
+            self._debt_pages_done,
             self._history_imported,
         )
 
@@ -214,3 +267,6 @@ class TermoServiceCoordinator(DataUpdateCoordinator[AccountData]):
         payments, _ = await self.client.async_fetch_payments_page(self.origin, 1)
         for payment in payments:
             self._payments[self._payment_key(payment)] = payment
+        debts, _ = await self.client.async_fetch_debts_page(self.origin, 1)
+        for debt in debts:
+            self._debts[debt.month] = debt
